@@ -85,7 +85,15 @@ with st.container():
                                   step=0.001, format='%.4f')
 
     with c2:
-        selected_date = st.date_input('📅 날짜', value=datetime.now().date())
+        today = datetime.now().date()
+        max_date = today + timedelta(days=3)
+        selected_date = st.date_input(
+            '📅 날짜',
+            value=today,
+            min_value=today,
+            max_value=max_date,
+            help='기상 예보 데이터는 오늘부터 최대 3일 후까지만 제공됩니다.',
+        )
 
     with c3:
         st.write('')
@@ -174,7 +182,6 @@ if run_btn or 'daily_df' in st.session_state:
     ))
 
     # 현재 시각 마커 (오늘인 경우)
-    today = datetime.now().date()
     if selected_date == today:
         now_ts = pd.Timestamp(datetime.now()).floor('h')
         fig.add_vline(x=now_ts, line_dash='dash', line_color='white',
