@@ -18,12 +18,13 @@ import math
 import pickle
 import numpy as np
 import pandas as pd
+import lightgbm as lgb
 import utide
 from datetime import datetime, timedelta
 
 BASE       = os.path.dirname(os.path.abspath(__file__))
 COEF_DIR   = os.path.join(BASE, 'data', 'utide_coefs')
-MODEL_PATH = os.path.join(BASE, 'data', 'model', 'model.pkl')
+MODEL_PATH = os.path.join(BASE, 'data', 'model', 'model_booster.txt')
 
 STATIONS = {
     '고흥발포': {'lat': 34.481111, 'lon': 127.342778},
@@ -124,8 +125,7 @@ _MODEL_CACHE: object = None
 def _get_model():
     global _MODEL_CACHE
     if _MODEL_CACHE is None:
-        with open(MODEL_PATH, 'rb') as f:
-            _MODEL_CACHE = pickle.load(f)
+        _MODEL_CACHE = lgb.Booster(model_file=MODEL_PATH)
     return _MODEL_CACHE
 
 
