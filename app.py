@@ -5,7 +5,7 @@ Flow:
   1. 접속 즉시: 오늘(KST) + 내 위치에서 가장 가까운 갯벌 결과 표시
      (위치 권한 거부·50km 밖이면 대표 갯벌)
   2. 지도에서 갯벌 마커를 누르거나, 아무 지점이나 눌러 위치 변경
-  3. 하루 타임라인 → 진입 시각 슬라이더 → 판정 카드
+  3. 하루 타임라인: 들어가도 되는/안 되는 시간 구간 + 색 구간 그래프
 """
 import os
 import sys
@@ -61,20 +61,12 @@ CUSTOM_LABEL = '📌 지도에서 고른 지점'
 LAT_RANGE, LON_RANGE = (33.0, 36.5), (124.0, 130.0)   # 모델이 다룰 수 있는 범위
 
 COLOR_HEX = {'green': '#28a745', 'orange': '#fd7e14', 'red': '#dc3545'}
-VERDICT_LABEL = {'green': '✅ 안전', 'orange': '⚠️ 주의', 'red': '🚫 위험'}
 STATUS_WORD = {'green': '안전', 'orange': '주의', 'red': '위험'}
 
 
 def now_kst() -> datetime:
     """서버 시간대(Streamlit Cloud = UTC)와 무관하게 한국 시각 반환 (tz-naive)."""
     return datetime.now(KST).replace(tzinfo=None)
-
-
-def _fmt_duration(minutes: int) -> str:
-    if minutes < 60:
-        return f'{minutes}분'
-    h, m = divmod(minutes, 60)
-    return f'{h}시간 {m}분' if m else f'{h}시간'
 
 
 def _dist(lat1, lon1, lat2, lon2) -> float:
@@ -107,7 +99,7 @@ def site_status_at(hour_key: str) -> dict:
 @st.cache_data(ttl=1800, show_spinner=False)
 def compute_day(lat, lon, day):
     daily_df = pred_module.compute_daily_safety(lat, lon, day)
-    times = pd.date_range(datetime.combine(day, dtime()), periods=24, freq='h')
+    times = pd.date_range(datetime.combine(day, dtime()), periods=25, freq='h')   # 0시~24시
     astro = pred_module.compute_astro_tide(lat, lon, times)
     return daily_df, astro
 
@@ -273,23 +265,38 @@ st.divider()
 # ── 계산 ─────────────────────────────────────────────────────────────────────
 lat, lon = ss.sel['lat'], ss.sel['lon']
 with st.spinner('물때 계산 중...'):
-    daily_df, astro_24h = compute_day(lat, lon, selected_date)
+    daily_df, astro_25h = compute_day(lat, lon, selected_date)
     try:
         weather_df, data_date = load_weather()
     except Exception:
         weather_df, data_date = None, None
 
     base_dt = datetime.combine(selected_date, dtime())
-    times_24h_ts = pd.date_range(base_dt, periods=24, freq='h')
-    surge_raw = [surge_at(weather_df, t.to_pydatetime(), lat, lon) for t in times_24h_ts]
-    surge_24h = np.array([s if s is not None else 0.0 for s in surge_raw])
-    tide_24h = astro_24h + surge_24h
-    n_no_surge = sum(s is None for s in surge_raw)
+    times_25h = pd.date_range(base_dt, periods=25, freq='h')      # 0시 ~ 24시
+    surge_raw = [surge_at(weather_df, t.to_pydatetime(), lat, lon) for t in times_25h]
+    surge_25h = np.array([s if s is not None else 0.0 for s in surge_raw])
+    tide_25h = astro_25h + surge_25h
+    n_no_surge = sum(s is None for s in surge_raw[:24])
+
+# 같은 등급이 이어지는 시간을 구간으로 묶기: [(color, 시작시, 끝시), ...]
+colors = list(daily_df['_color'])
+runs = []
+for h, c in enumerate(colors):
+    if runs and runs[-1][0] == c:
+        runs[-1][2] = h + 1
+    else:
+        runs.append([c, h, h + 1])
+
+
+def _fmt_runs(color: str) -> str:
+    spans = [f'{s:02d}:00 ~ {e:02d}:00' for c, s, e in runs if c == color]
+    return ' · '.join(spans) if spans else '없음'
+
 
 # ── 하루 타임라인 ────────────────────────────────────────────────────────────
 place = ss.sel['name'] if ss.sel['name'] != CUSTOM_LABEL else '고른 지점'
 date_str = selected_date.strftime('%m월 %d일')
-st.subheader(f'📅 {place} · {date_str} 하루 물때')
+st.subheader(f'📅 {place} · {date_str} 갯벌 들어가도 되는 시간')
 
 if weather_df is None:
     st.warning('기상 예보를 불러오지 못해 **날씨 영향(폭풍해일) 없이 천문조만으로** 계산했어요. 잠시 후 새로고침해 보세요.')
@@ -298,119 +305,79 @@ elif n_no_surge == 24:
 elif n_no_surge > 0:
     st.info(f'일부 시간({n_no_surge}시간)은 기상 예보 범위 밖이라 천문조만으로 계산했어요.')
 
-fig = go.Figure()
-color_rgba = {
-    'green':  'rgba(40,167,69,0.18)',
-    'orange': 'rgba(253,126,20,0.18)',
-    'red':    'rgba(220,53,69,0.18)',
-}
-for _, row in daily_df.iterrows():
-    hour = int(row['진입 시각'][:2])
-    fig.add_vrect(
-        x0=times_24h_ts[hour], x1=times_24h_ts[hour] + timedelta(hours=1),
-        fillcolor=color_rgba[row['_color']], layer='below', line_width=0,
-    )
-fig.add_trace(go.Scatter(
-    x=times_24h_ts, y=tide_24h, name='예측 조위',
-    line=dict(color='dodgerblue', width=2.5),
-    fill='tozeroy', fillcolor='rgba(30,144,255,0.08)',
-    hovertemplate='%{x|%H:%M}  %{y:.0f} cm<extra></extra>',
-))
+# 지금 상태 한 줄 (오늘일 때)
 if selected_date == today:
-    fig.add_vline(x=pd.Timestamp(now_kst()), line_dash='dash', line_color='gray',
-                  annotation_text='지금', annotation_position='top right')
-fig.update_layout(
-    xaxis=dict(title='시각', tickformat='%H시', dtick=3600000 * 2),
-    yaxis_title='조위 (cm)', height=300,
-    margin=dict(l=50, r=20, t=20, b=40), showlegend=False,
-)
-st.markdown(
-    '<div style="display:flex;flex-wrap:wrap;gap:16px;font-size:13px;margin-bottom:6px;">'
-    '<span>🟢 안전 (3시간 안에 물 50cm 미만 상승)</span>'
-    '<span>🟡 주의 (50~100cm)</span>'
-    '<span>🔴 위험 (100cm 이상)</span></div>',
-    unsafe_allow_html=True,
-)
-st.plotly_chart(fig, use_container_width=True)
-
-# ── 진입 시각 선택 ───────────────────────────────────────────────────────────
-st.subheader('⏰ 언제 들어갈 계획인가요?')
-default_hour = now_kst().hour if selected_date == today else 9
-sel_hour = st.slider('들어갈 시각', min_value=0, max_value=23, value=default_hour, format='%d시')
-
-sel_row = daily_df.iloc[sel_hour]
-color = sel_row['_color']
-rise_3h = sel_row['_rise']
-entry_time = base_dt.replace(hour=sel_hour)
-
-times_3h = pd.date_range(entry_time, periods=19, freq='10min')
-astro_3h = pred_module.compute_astro_tide(lat, lon, times_3h)
-safe_min, deadline = pred_module.compute_safe_window(astro_3h, entry_time)
-tide_entry = float(tide_24h[sel_hour])
-tide_after = float(astro_3h[-1]) + float(surge_24h[sel_hour])
+    h_now = now_kst().hour
+    c_now = colors[h_now]
+    run_now = next(r for r in runs if r[1] <= h_now < r[2])
+    st.markdown(
+        f'<div style="font-size:20px;font-weight:700;margin:4px 0 12px;color:{COLOR_HEX[c_now]};">'
+        f'지금({h_now}시)은 {STATUS_WORD[c_now]} — {run_now[2]:02d}:00까지 이어져요</div>',
+        unsafe_allow_html=True,
+    )
 
 st.markdown(f"""
-<div style="background:{color_rgba[color]};border-left:6px solid {COLOR_HEX[color]};
-            border-radius:12px;padding:20px 24px;margin:8px 0 16px;">
-  <div style="font-size:28px;font-weight:700;margin-bottom:8px;">
-    {sel_hour:02d}:00 진입 — {VERDICT_LABEL[color]}
-  </div>
-  <div style="font-size:15px;opacity:0.8;">
-    들어간 뒤 3시간 동안 물이 최대 <b>{rise_3h:+.0f} cm</b> 차올라요
-  </div>
+<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;font-size:17px;">
+  <div style="border-left:6px solid {COLOR_HEX['green']};padding:6px 12px;background:rgba(40,167,69,0.12);border-radius:6px;">
+    <b style="color:{COLOR_HEX['green']};">✅ 들어가도 되는 시간</b>&nbsp;&nbsp;<b>{_fmt_runs('green')}</b></div>
+  <div style="border-left:6px solid {COLOR_HEX['orange']};padding:6px 12px;background:rgba(253,126,20,0.12);border-radius:6px;">
+    <b style="color:{COLOR_HEX['orange']};">⚠️ 짧게만 (주의)</b>&nbsp;&nbsp;<b>{_fmt_runs('orange')}</b></div>
+  <div style="border-left:6px solid {COLOR_HEX['red']};padding:6px 12px;background:rgba(220,53,69,0.12);border-radius:6px;">
+    <b style="color:{COLOR_HEX['red']};">🚫 들어가면 안 되는 시간</b>&nbsp;&nbsp;<b>{_fmt_runs('red')}</b></div>
 </div>
 """, unsafe_allow_html=True)
 
-col_a, col_b, col_c = st.columns(3)
-if color == 'green':
-    col_a.metric('✅ 활동 가능 시간', _fmt_duration(safe_min) + ' 이상')
-    col_b.metric('들어갈 때 조위', f'{tide_entry:.0f} cm')
-    col_c.metric('3시간 후 조위', f'{tide_after:.0f} cm')
-    st.success(f'🕒 **{sel_hour:02d}:00에 들어가면 {_fmt_duration(safe_min)} 이상 안전하게 활동할 수 있어요.**')
-elif color == 'orange':
-    deadline_str = deadline.strftime('%H:%M')
-    col_a.metric('⚠️ 권장 활동 시간', _fmt_duration(safe_min))
-    col_b.metric('나와야 하는 시각', deadline_str)
-    col_c.metric('들어갈 때 조위', f'{tide_entry:.0f} cm')
-    st.warning(f'⚠️ **{deadline_str}까지는 나오세요.** 짧은 활동만 가능해요.')
-else:
-    col_a.metric('🚫 활동 불가', '진입 위험')
-    col_b.metric('3시간 물 상승', f'{rise_3h:+.0f} cm')
-    col_c.metric('들어갈 때 조위', f'{tide_entry:.0f} cm')
-    st.error('🚫 **이 시간대에는 갯벌에 들어가지 마세요.** 물이 빠르게 차올라요.')
+fig = go.Figure()
+band_rgba = {
+    'green':  'rgba(40,167,69,0.45)',
+    'orange': 'rgba(253,126,20,0.45)',
+    'red':    'rgba(220,53,69,0.45)',
+}
+for c, s, e in runs:
+    fig.add_vrect(x0=times_25h[s], x1=times_25h[e], fillcolor=band_rgba[c],
+                  layer='below', line_width=0)
+    if e - s >= 2:   # 2시간 이상 구간에만 글자 표시 (좁으면 겹침)
+        fig.add_annotation(
+            x=times_25h[s] + (times_25h[e] - times_25h[s]) / 2, y=1.0,
+            xref='x', yref='paper', yanchor='bottom', showarrow=False,
+            text=f'<b>{STATUS_WORD[c]}</b>',
+            font=dict(size=15, color=COLOR_HEX[c]),
+        )
+fig.add_trace(go.Scatter(
+    x=times_25h, y=tide_25h, name='예측 조위',
+    line=dict(color='#1f3b73', width=3),
+    hovertemplate='%{x|%H:%M}  물높이 %{y:.0f} cm<extra></extra>',
+))
+if selected_date == today:
+    fig.add_vline(x=pd.Timestamp(now_kst()), line_width=2, line_dash='dash', line_color='#555')
+    fig.add_annotation(x=pd.Timestamp(now_kst()), y=0, yref='paper', yanchor='top',
+                       text='<b>지금</b>', showarrow=False, font=dict(size=13), yshift=-28)
 
-surge_at_sel = float(surge_24h[sel_hour])
-if abs(surge_at_sel) > 20:
+tick_vals = [times_25h[h] for h in range(0, 25, 2)]
+fig.update_layout(
+    xaxis=dict(
+        tickvals=tick_vals, ticktext=[f'{h}시' for h in range(0, 25, 2)],
+        tickfont=dict(size=15), range=[times_25h[0], times_25h[24]],
+        showgrid=True, gridcolor='rgba(0,0,0,0.12)', fixedrange=True,
+    ),
+    yaxis=dict(title='물높이 (cm)', tickfont=dict(size=13), fixedrange=True),
+    height=380, margin=dict(l=60, r=20, t=40, b=50),
+    showlegend=False, dragmode=False,
+)
+st.plotly_chart(fig, use_container_width=True,
+                config={'displayModeBar': False, 'scrollZoom': False,
+                        'doubleClick': False, 'staticPlot': False})
+st.caption('색 구간 = 그 시각에 들어갔을 때 3시간 동안 물이 얼마나 차오르는지 '
+           '(🟢 50cm 미만 · 🟡 50~100cm · 🔴 100cm 이상)')
+
+# 날씨 영향이 큰 시간대 경고
+big_surge = [h for h in range(24) if abs(surge_25h[h]) > 20]
+if big_surge:
+    peak = max(big_surge, key=lambda h: abs(surge_25h[h]))
     st.warning(
-        f'⚠️ **날씨 영향 주의**: {sel_hour:02d}시 날씨 때문에 바닷물 높이가 약 {abs(surge_at_sel):.0f}cm '
-        f'{"더 높아질" if surge_at_sel > 0 else "낮아질"} 것으로 예측돼요 (AI 추정, 참고용)'
+        f'⚠️ **날씨 영향 주의**: {big_surge[0]:02d}시~{big_surge[-1] + 1:02d}시 사이 날씨 때문에 바닷물 높이가 '
+        f'최대 약 {abs(surge_25h[peak]):.0f}cm {"더 높아질" if surge_25h[peak] > 0 else "낮아질"} 것으로 예측돼요 (AI 추정, 참고용)'
     )
-
-# ── 6시간 상세 그래프 ────────────────────────────────────────────────────────
-with st.expander('📈 들어간 뒤 6시간 물높이 자세히 보기', expanded=False):
-    times_6h = pd.date_range(entry_time, periods=37, freq='10min')
-    astro_6h = pred_module.compute_astro_tide(lat, lon, times_6h)
-    hours_6h = pd.date_range(entry_time, periods=7, freq='h')
-    surge_hrs = np.array([(surge_at(weather_df, t.to_pydatetime(), lat, lon) or 0.0) for t in hours_6h])
-    surge_6h = np.interp(np.arange(37), np.arange(7) * 6, surge_hrs)
-    tide_6h = astro_6h + surge_6h
-
-    fig2 = go.Figure()
-    fig2.add_trace(go.Scatter(x=times_6h, y=astro_6h, name='천문조 (달·해 영향)',
-                              line=dict(color='royalblue', dash='dot', width=1.5)))
-    fig2.add_trace(go.Scatter(x=times_6h, y=tide_6h, name='예측 조위 (날씨 포함)',
-                              line=dict(color='dodgerblue', width=2.5),
-                              fill='tonexty', fillcolor='rgba(30,144,255,0.1)'))
-    fig2.add_vline(x=pd.Timestamp(entry_time), line_dash='dash', line_color='gray',
-                   annotation_text=f'진입 {sel_hour:02d}:00', annotation_position='top right')
-    if deadline < times_6h[-1]:
-        fig2.add_vline(x=pd.Timestamp(deadline), line_dash='dot', line_color='orange',
-                       annotation_text=f'나올 시각 {deadline.strftime("%H:%M")}',
-                       annotation_position='top left')
-    fig2.update_layout(xaxis=dict(title='시각', tickformat='%H:%M'), yaxis_title='조위 (cm)',
-                       height=280, margin=dict(l=40, r=20, t=20, b=40),
-                       legend=dict(orientation='h', y=1.12))
-    st.plotly_chart(fig2, use_container_width=True)
 
 # ── 서비스 설명 / 메타 정보 ──────────────────────────────────────────────────
 with st.expander('ℹ️ 이 예측은 어떻게 만들었나요?'):
