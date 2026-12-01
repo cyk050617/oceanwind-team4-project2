@@ -1,6 +1,7 @@
 """
 Open-Meteo 예보 API - 6개 관측소 위치에서 기상 예보 데이터 취득
 과거 2일 + 현재 + 미래 3일, 1시간 간격, API 키 불필요
+v2: 강제 재배포 트리거
 
 반환: DataFrame
   columns: 관측시간(tz-naive KST), station, 기압(hPa), 풍속(m/s), 풍향_sin, 풍향_cos
