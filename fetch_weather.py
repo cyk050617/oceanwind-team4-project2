@@ -83,5 +83,5 @@ def fetch_all_stations() -> tuple[pd.DataFrame, str]:
     result = (pd.concat(frames, ignore_index=True)
               .sort_values(['station', '관측시간'])
               .reset_index(drop=True))
-    data_date = pd.Timestamp.now().strftime('%Y-%m-%d %H시') + ' (Open-Meteo)'
+    data_date = pd.Timestamp.now(tz='Asia/Seoul').strftime('%Y-%m-%d %H시') + ' (Open-Meteo)'
     return result, data_date

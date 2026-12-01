@@ -15,6 +15,7 @@
 """
 import os
 import math
+import functools
 import pickle
 import numpy as np
 import pandas as pd
@@ -50,6 +51,7 @@ def nearest_station(lat: float, lon: float) -> str:
     return min(STATIONS, key=lambda s: _haversine_km(lat, lon, STATIONS[s]['lat'], STATIONS[s]['lon']))
 
 
+@functools.lru_cache(maxsize=None)
 def _load_utide_coef(station: str):
     path = os.path.join(COEF_DIR, f'{station}.pkl')
     with open(path, 'rb') as f:

@@ -6,3 +6,6 @@ requests
 utide
 lightgbm
 pyarrow
+folium
+streamlit-folium
+streamlit-js-eval
