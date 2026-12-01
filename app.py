@@ -25,7 +25,6 @@ st.set_page_config(
     layout='wide',
 )
 
-API_KEY = st.secrets.get('ASOS_API_KEY', os.environ.get('ASOS_API_KEY', ''))
 
 PREDEFINED = {
     '직접 입력': None,
@@ -89,36 +88,32 @@ if run_btn or 'daily_df' in st.session_state:
     # 날짜/위치 바뀌면 캐시 초기화
     cache_key = f'{lat}_{lon}_{selected_date}'
     if st.session_state.get('_cache_key') != cache_key:
-        for k in ['daily_df', 'astro_24h', 'tide_24h', 'surge_now',
+        for k in ['daily_df', 'astro_24h', 'tide_24h', 'surge_now', 'surge_24h',
                   'weather_df', 'data_date', '_cache_key']:
             st.session_state.pop(k, None)
 
     if 'daily_df' not in st.session_state:
         with st.spinner('기상 데이터 취득 및 하루 조위 계산 중...'):
             try:
-                weather_df, data_date = fetch_weather.fetch_all_stations(API_KEY, hours=25)
+                weather_df, data_date = fetch_weather.fetch_all_stations()
                 st.session_state['weather_df'] = weather_df
                 st.session_state['data_date'] = data_date
 
                 daily_df = pred_module.compute_daily_safety(lat, lon, selected_date)
                 st.session_state['daily_df'] = daily_df
 
-                # 24시간 천문조 + 폭풍해일
+                # 24시간 천문조 + 시간별 폭풍해일 (각 시간의 Open-Meteo 예보로 개별 계산)
                 base_dt = datetime.combine(selected_date, datetime.min.time())
                 times_24h = pd.date_range(base_dt, periods=24, freq='h')
                 astro_24h = pred_module.compute_astro_tide(lat, lon, times_24h)
-
-                # 오늘이면 폭풍해일 추정, 아니면 0
-                today = datetime.now().date()
-                if selected_date == today:
-                    target_now = datetime.combine(selected_date, datetime.now().time())
-                    surge_now = pred_module.predict_surge(weather_df, target_now, lat, lon)
-                else:
-                    surge_now = 0.0
+                surge_24h = np.array([
+                    pred_module.predict_surge(weather_df, t.to_pydatetime(), lat, lon)
+                    for t in times_24h
+                ])
 
                 st.session_state['astro_24h'] = astro_24h
-                st.session_state['tide_24h']  = astro_24h + surge_now
-                st.session_state['surge_now'] = surge_now
+                st.session_state['tide_24h']  = astro_24h + surge_24h
+                st.session_state['surge_24h'] = surge_24h
                 st.session_state['_cache_key'] = cache_key
 
             except Exception as e:
@@ -129,7 +124,7 @@ if run_btn or 'daily_df' in st.session_state:
     daily_df  = st.session_state['daily_df']
     astro_24h = st.session_state['astro_24h']
     tide_24h  = st.session_state['tide_24h']
-    surge_now = st.session_state['surge_now']
+    surge_24h = st.session_state.get('surge_24h', np.zeros(24))
     data_date = st.session_state.get('data_date', '')
 
     # ── 24시간 조위 그래프 + 안전 오버레이 ──────────────────────────────────
@@ -257,18 +252,25 @@ if run_btn or 'daily_df' in st.session_state:
         st.error('🚫 **이 시간대에는 갯벌 진입을 삼가세요.** 조위가 빠르게 상승합니다.')
 
     # 폭풍해일 경고 (오늘 + 추정값이 클 때)
-    if selected_date == today and abs(surge_now) > 20:
+    surge_at_sel = float(surge_24h[sel_hour])
+    if abs(surge_at_sel) > 20:
         st.warning(
-            f'⚠️ **폭풍해일 주의**: 현재 기상 조건에서 최대 {abs(surge_now):.0f}cm의 추가 해수면 변동 가능 (AI 추정, 참고용)'
+            f'⚠️ **폭풍해일 주의**: {sel_hour:02d}시 기상 조건에서 약 {abs(surge_at_sel):.0f}cm의 추가 해수면 변동 예측 (AI 추정, 참고용)'
         )
-    elif selected_date != today:
-        st.caption('ℹ️ 오늘 이외 날짜는 기상 예보 데이터가 없어 천문조만으로 계산됩니다.')
 
     # ── 선택 시각 주변 6시간 상세 조위 그래프 ──────────────────────────────
     with st.expander('📈 선택 시각 기준 6시간 상세 조위 보기', expanded=False):
         times_6h = pd.date_range(entry_time, periods=37, freq='10min')
         astro_6h = pred_module.compute_astro_tide(lat, lon, times_6h)
-        tide_6h  = astro_6h + surge_now
+        # 시간별 surge 계산 후 10분 간격으로 보간
+        _weather_df = st.session_state['weather_df']
+        _hours_6h = pd.date_range(entry_time, periods=7, freq='h')
+        _surge_hrs = np.array([
+            pred_module.predict_surge(_weather_df, t.to_pydatetime(), lat, lon)
+            for t in _hours_6h
+        ])
+        surge_6h = np.interp(np.arange(37), np.arange(7) * 6, _surge_hrs)
+        tide_6h  = astro_6h + surge_6h
 
         fig2 = go.Figure()
         fig2.add_trace(go.Scatter(
@@ -309,7 +311,7 @@ if run_btn or 'daily_df' in st.session_state:
     st.caption(
         f'🗺️ 천문조 기준 관측소: **{near}** ({dist_km:.1f} km) | '
         f'AI 모델: LightGBM (LOSO 조위 R²=0.936) | '
-        f'기상 데이터 기준: {data_date}'
+        f'기상 예보: {data_date}'
     )
 
 else:
@@ -323,7 +325,7 @@ else:
     | 📅 하루 타임라인 | 오늘 하루 어느 시간대가 안전한지 한눈에 파악 |
     | ⏱️ 활동 가능 시간 | 선택 시각 기준 복귀 권장 시각 자동 계산 |
     | 🌊 천문조 예측 | utide 조화상수로 미래 조위 계산 |
-    | 🤖 폭풍해일 예측 | 기상청 ASOS 6개 관측소 + LightGBM AI |
+    | 🤖 폭풍해일 예측 | Open-Meteo 예보 6개 지점 + LightGBM AI (시간별 갱신) |
 
     > 위에서 **위치**와 **날짜**를 선택한 뒤 **타임라인 보기 →** 버튼을 누르세요.
 

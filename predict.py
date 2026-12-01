@@ -118,10 +118,20 @@ def _build_feature_row(weather_df: pd.DataFrame, target_time: datetime, lat: flo
     return np.array(base + time_f + lag_feats + spatial, dtype=np.float32).reshape(1, -1)
 
 
+_MODEL_CACHE: object = None
+
+
+def _get_model():
+    global _MODEL_CACHE
+    if _MODEL_CACHE is None:
+        with open(MODEL_PATH, 'rb') as f:
+            _MODEL_CACHE = pickle.load(f)
+    return _MODEL_CACHE
+
+
 def predict_surge(weather_df: pd.DataFrame, target_time: datetime, lat: float, lon: float) -> float:
-    """LightGBM으로 현재 폭풍해일(cm) 예측."""
-    with open(MODEL_PATH, 'rb') as f:
-        model = pickle.load(f)
+    """LightGBM으로 폭풍해일(cm) 예측. 모델은 프로세스 내 1회만 로드."""
+    model = _get_model()
     X = _build_feature_row(weather_df, target_time, lat, lon)
     return float(model.predict(X)[0])
 
