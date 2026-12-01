@@ -56,7 +56,8 @@ SITES = {
 def site_icon(name: str) -> str:
     return '📡' if SITES[name][2] else '🌿'
 DEFAULT_SITE = '신안 증도 갯벌'
-NEAR_KM = 50                       # 이 거리 안에 갯벌이 있어야 '내 근처'로 자동 선택
+MAX_DAYS_AHEAD = 3                 # 날짜는 오늘 ~ 3일 후까지만 (기상 예보 72시간)
+NEAR_KM = 50                      # 이 거리 안에 갯벌이 있어야 '내 근처'로 자동 선택
 CUSTOM_LABEL = '📌 지도에서 고른 지점'
 LAT_RANGE, LON_RANGE = (33.0, 36.5), (124.0, 130.0)   # 모델이 다룰 수 있는 범위
 
@@ -186,7 +187,13 @@ with ctrl_col:
         ss.geo_req += 1
         st.rerun()
 
-    selected_date = st.date_input('📅 날짜', value=today, key='date')
+    # 기상 예보(최대 72시간) 범위에 맞춰 오늘 ~ 3일 후까지만 선택 가능
+    max_date = today + timedelta(days=MAX_DAYS_AHEAD)
+    if 'date' in ss and not (today <= ss.date <= max_date):
+        ss.date = today            # 자정을 넘겨 범위를 벗어난 경우 오늘로 되돌림
+    selected_date = st.date_input('📅 날짜', value=today, key='date',
+                                  min_value=today, max_value=max_date,
+                                  help=f'기상 예보가 있는 오늘부터 {MAX_DAYS_AHEAD}일 후까지 고를 수 있어요.')
 
     lat, lon = ss.sel['lat'], ss.sel['lon']
     if is_custom:
@@ -301,7 +308,7 @@ st.subheader(f'📅 {place} · {date_str} 갯벌 들어가도 되는 시간')
 if weather_df is None:
     st.warning('기상 예보를 불러오지 못해 **날씨 영향(폭풍해일) 없이 천문조만으로** 계산했어요. 잠시 후 새로고침해 보세요.')
 elif n_no_surge == 24:
-    st.info('이 날짜는 기상 예보 범위(오늘 기준 −1일 ~ +2일) 밖이라 **날씨 영향 없이 천문조만으로** 계산했어요.')
+    st.info('이 날짜는 기상 예보를 받지 못해 **날씨 영향 없이 천문조만으로** 계산했어요.')
 elif n_no_surge > 0:
     st.info(f'일부 시간({n_no_surge}시간)은 기상 예보 범위 밖이라 천문조만으로 계산했어요.')
 

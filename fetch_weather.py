@@ -1,6 +1,6 @@
 """
 Open-Meteo 예보 API - 6개 관측소 위치에서 기상 예보 데이터 취득
-과거 2일 + 현재 + 미래 3일, 1시간 간격, API 키 불필요
+과거 2일 + 오늘 포함 4일(오늘~3일 후), 1시간 간격, API 키 불필요
 v2: 강제 재배포 트리거
 
 반환: DataFrame
@@ -29,7 +29,7 @@ def _fetch_one(lat: float, lon: float, station_name: str) -> pd.DataFrame:
         'longitude':       lon,
         'hourly':          'surface_pressure,windspeed_10m,winddirection_10m',
         'past_days':       2,
-        'forecast_days':   3,
+        'forecast_days':   4,   # 오늘 포함 4일 = 앱에서 고를 수 있는 '오늘 ~ 3일 후' 전체
         'timezone':        'Asia/Seoul',
         'wind_speed_unit': 'ms',
     }
